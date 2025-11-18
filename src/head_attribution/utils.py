@@ -9,18 +9,23 @@ from tqdm import tqdm
 
 from utils.prompt_utils import PromptGenerator
 from utils.args_utils import get_prompt_template_args
-
+from head_attribution.placeholders import TextOnlyPredictionJudge
 
 
 def get_dataset_with_target_modality(args, target_modality):
     from data.multimodal_torchvision import MultimodalDataset
 
+    if getattr(args, "input_modality", "multimodal") == "text":
+        from data.text_only_dataset import TextOnlyPromptDataset
+
+        return TextOnlyPromptDataset(args.text_dataset_path)
+
     assert target_modality in ["image", "text"], "Target Modality should be ['image', 'text']"
 
-    args.modality_to_report = target_modality # ["image", "text"]
+    args.modality_to_report = target_modality
 
     args = get_prompt_template_args(args)
-    
+
     random.seed(0)
     np.random.seed(0)
     prompt_generator = PromptGenerator(args)
@@ -49,6 +54,7 @@ def get_config(args, model):
 
 
 def run_head_attribution(args, processor, model, dataset, target_modality, n_samples=20):
+    is_text_only = getattr(args, "input_modality", "multimodal") == "text"
     N_LAYERS, N_HEADS, D_MODEL, D_HEADS = get_config(args, model)
 
     # Check if logit diff have been precomputed already
@@ -85,29 +91,34 @@ def run_head_attribution(args, processor, model, dataset, target_modality, n_sam
 
     while curr_num_samples < n_samples:
 
-        prompt = dataset[sample_idx]['source']
-        image = dataset[sample_idx]['image']
+        sample = dataset[sample_idx]
+        prompt = sample['source']
+        image = sample.get('image')
+        text_judge = TextOnlyPredictionJudge(sample.get("answer_text", ""))
         
         # Track concept_type if available
-        concept_type = dataset[sample_idx].get('concept_type', None)
+        concept_type = sample.get('concept_type', None)
 
-        if args.model_family in ["llava", "instructblip"]:
-            caption_label_word = dataset[sample_idx]['choices'][dataset[sample_idx]['relative_caption_label']].title()
-            image_label_word   = dataset[sample_idx]['choices'][dataset[sample_idx]['relative_image_label']].title()
-        elif args.model_family in ["qwen", "llava-onevision"]:
-            caption_label_word = dataset[sample_idx]['choices'][dataset[sample_idx]['relative_caption_label']].lower()
-            image_label_word   = dataset[sample_idx]['choices'][dataset[sample_idx]['relative_image_label']].lower()
+        if not is_text_only:
+            if args.model_family in ["llava", "instructblip"]:
+                caption_label_word = sample['choices'][sample['relative_caption_label']].title()
+                image_label_word   = sample['choices'][sample['relative_image_label']].title()
+            elif args.model_family in ["qwen", "llava-onevision"]:
+                caption_label_word = sample['choices'][sample['relative_caption_label']].lower()
+                image_label_word   = sample['choices'][sample['relative_image_label']].lower()
 
-        caption_first_token_id = processor.tokenizer(caption_label_word, add_special_tokens=False)['input_ids'][0]
-        image_first_token_id   = processor.tokenizer(image_label_word, add_special_tokens=False)['input_ids'][0]
+            caption_first_token_id = processor.tokenizer(caption_label_word, add_special_tokens=False)['input_ids'][0]
+            image_first_token_id   = processor.tokenizer(image_label_word, add_special_tokens=False)['input_ids'][0]
 
-        # Resample if the first tokens of image and caption are the same
-        if caption_first_token_id == image_first_token_id:
-            num_invalid += 1        
-            sample_idx += 1
-            continue
-        
-        clean_inputs = processor(text=prompt, images=image, return_tensors="pt")
+            if caption_first_token_id == image_first_token_id:
+                num_invalid += 1        
+                sample_idx += 1
+                continue
+            clean_inputs = processor(text=prompt, images=image, return_tensors="pt")
+        else:
+            caption_label_word = image_label_word = None
+            caption_first_token_id = image_first_token_id = None
+            clean_inputs = processor.tokenizer(prompt, return_tensors="pt")
 
         clean_inputs = {k:v.to(model.device) for k,v in clean_inputs.items()}
 
@@ -133,9 +144,12 @@ def run_head_attribution(args, processor, model, dataset, target_modality, n_sam
                 elif args.model_family in ["qwen"]:
                     clean_logits = model.lm_head.output
 
-                clean_logit_diff = (
-                    clean_logits[0, -1, image_first_token_id] - clean_logits[0, -1, caption_first_token_id]
-                ).cpu().save()
+                if not is_text_only:
+                    clean_logit_diff = (
+                        clean_logits[0, -1, image_first_token_id] - clean_logits[0, -1, caption_first_token_id]
+                    ).cpu().save()
+                else:
+                    clean_logit_diff = torch.tensor(0.0).cpu().save()
                 pred = clean_logits[:,-1,:].argmax(-1).detach().cpu().numpy().save()
         
         all_predictions_clean.append(pred)
@@ -143,13 +157,15 @@ def run_head_attribution(args, processor, model, dataset, target_modality, n_sam
         concept_types.append(concept_type)
 
 
-        if args.model_family in ["llava", "llava-onevision", "instructblip"]:
-            caption_candidate_embed = model.language_model.lm_head.state_dict()['weight'][caption_first_token_id].cpu()
-            image_candidate_embed   = model.language_model.lm_head.state_dict()['weight'][image_first_token_id].cpu()
-        elif args.model_family in ["qwen"]:
-            caption_candidate_embed = model.lm_head.state_dict()['weight'][caption_first_token_id].cpu()
-            image_candidate_embed   = model.lm_head.state_dict()['weight'][image_first_token_id].cpu()
-
+        if not is_text_only:
+            if args.model_family in ["llava", "llava-onevision", "instructblip"]:
+                caption_candidate_embed = model.language_model.lm_head.state_dict()['weight'][caption_first_token_id].cpu()
+                image_candidate_embed   = model.language_model.lm_head.state_dict()['weight'][image_first_token_id].cpu()
+            elif args.model_family in ["qwen"]:
+                caption_candidate_embed = model.lm_head.state_dict()['weight'][caption_first_token_id].cpu()
+                image_candidate_embed   = model.lm_head.state_dict()['weight'][image_first_token_id].cpu()
+        else:
+            caption_candidate_embed = image_candidate_embed = None
 
         for layerIDX in range(N_LAYERS):
 
@@ -164,13 +180,17 @@ def run_head_attribution(args, processor, model, dataset, target_modality, n_sam
                 multi_hot_z[headIDX * D_HEADS: (headIDX+1) * D_HEADS] = clean_cache_zs[(layerIDX, headIDX)][0,-1,:]
                 multi_hot_z = multi_hot_z.to(model.device)
 
-                if args.model_family in ["llava", "llava-onevision", "instructblip"]:
+                if not is_text_only:
+                    if args.model_family in ["llava", "llava-onevision", "instructblip"]:
+                        projected_outputs = o_proj(multi_hot_z).cpu()
+                        logit_diff = torch.dot(image_candidate_embed, projected_outputs) - torch.dot(caption_candidate_embed, projected_outputs)
+                    elif args.model_family in ["qwen"]:
+                        multi_hot_z = multi_hot_z.bfloat16()
+                        projected_outputs = o_proj(multi_hot_z).cpu()
+                        logit_diff = torch.dot(image_candidate_embed, projected_outputs) - torch.dot(caption_candidate_embed, projected_outputs)
+                else:
                     projected_outputs = o_proj(multi_hot_z).cpu()
-                    logit_diff = torch.dot(image_candidate_embed, projected_outputs) - torch.dot(caption_candidate_embed, projected_outputs)
-                elif args.model_family in ["qwen"]:
-                    multi_hot_z = multi_hot_z.bfloat16()
-                    projected_outputs = o_proj(multi_hot_z).cpu()
-                    logit_diff = torch.dot(image_candidate_embed, projected_outputs) - torch.dot(caption_candidate_embed, projected_outputs)
+                    logit_diff = torch.tensor(0.0)
 
                 all_logit_diffs[curr_num_samples, layerIDX, headIDX] = logit_diff
         

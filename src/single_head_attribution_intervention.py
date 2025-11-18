@@ -58,6 +58,19 @@ def parseArguments():
         parser.add_argument("--alpha_lower_bound", type=float, required=True)
         parser.add_argument("--alpha_upper_bound", type=float, required=True)
         parser.add_argument("--alpha_interval", type=float, required=True)
+        parser.add_argument(
+            "--input_modality",
+            type=str,
+            choices=["multimodal", "text"],
+            default="multimodal",
+            help="Dataset modality routing flag.",
+        )
+        parser.add_argument(
+            "--text_dataset_path",
+            type=str,
+            default="./data/metalearning/metalearning_frame/p0/thinking_data_converted.json",
+            help="Path to text-only QA dataset JSON file.",
+        )
 
         # Prompt-related arguments
         parser.add_argument("--caption_type", type=str, choices=["consistent", "inconsistent", "no_caption", "irrelevant", "text_only"], default="inconsistent")
@@ -79,6 +92,11 @@ def parseArguments():
 
         args.update(vars(parser.parse_args()))
 
+    args.setdefault("input_modality", "multimodal")
+    args.setdefault(
+        "text_dataset_path",
+        "./data/metalearning/metalearning_frame/p0/thinking_data_converted.json",
+    )
     args = dict_to_object(args)
     args.model_family = get_model_family(args)
 
@@ -111,11 +129,41 @@ def main(args):
     model, processor = load_model_and_preprocess(args)
     model = NNsight(model)
 
-    im_dataset = get_dataset_with_target_modality(args, "image")
-    cap_dataset = get_dataset_with_target_modality(args, "text")
+    if getattr(args, "input_modality", "multimodal") == "text":
+        text_dataset = get_dataset_with_target_modality(args, "text")
+        run_head_attribution(
+            args,
+            processor,
+            model,
+            text_dataset,
+            target_modality="text",
+            n_samples=args.num_samples,
+        )
+        print("Text-only modality run completed (cached head activations).")
+        return
 
-    im_all_logit_diffs, im_total_logit_diffs, im_preds, im_sample_idx_list = run_head_attribution(args, processor, model, im_dataset, target_modality="image", n_samples=args.num_samples)
-    cap_all_logit_diffs, cap_total_logit_diffs, cap_preds, cap_sample_idx_list = run_head_attribution(args, processor, model, cap_dataset, target_modality="text", n_samples=args.num_samples)
+    im_results = run_head_attribution(
+        args, processor, model, get_dataset_with_target_modality(args, "image"),
+        target_modality="image", n_samples=args.num_samples
+    )
+    cap_results = run_head_attribution(
+        args, processor, model, get_dataset_with_target_modality(args, "text"),
+        target_modality="text", n_samples=args.num_samples
+    )
+    (
+        im_all_logit_diffs,
+        im_total_logit_diffs,
+        im_preds,
+        im_sample_idx_list,
+        *_,
+    ) = im_results
+    (
+        cap_all_logit_diffs,
+        cap_total_logit_diffs,
+        cap_preds,
+        cap_sample_idx_list,
+        *_,
+    ) = cap_results
 
     dataset = get_sampled_dataset(im_dataset, cap_dataset, im_sample_idx_list)
     

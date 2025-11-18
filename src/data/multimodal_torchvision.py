@@ -201,12 +201,12 @@ class SingleObjectVOC(Dataset):
         return image, self._raw_classes.index(raw_label)
 
 
-class CogControl2Dataset(Dataset):
+class metalearningDataset(Dataset):
     def __init__(self, root_dir, json_file, split='val'):
         """
-        CogControl2 dataset loader
+        metalearning dataset loader
         root_dir: Directory containing images
-        json_file: Path to cogcontrol2_single_image_p0.json
+        json_file: Path to metalearning_single_image_p0.json
         split: 'train' or 'val' (currently using all data as val)
         """
         self.root_dir = root_dir
@@ -218,7 +218,7 @@ class CogControl2Dataset(Dataset):
         self.concept_to_idx = {concept: idx for idx, concept in enumerate(concept_types)}
         self.classes = concept_types  # For compatibility
         
-        print(f"CogControl2 [{split.upper()}] Loaded {len(self.data)} samples with {len(concept_types)} unique concepts")
+        print(f"metalearning [{split.upper()}] Loaded {len(self.data)} samples with {len(concept_types)} unique concepts")
         
     def __len__(self):
         return len(self.data)
@@ -257,7 +257,7 @@ class MultimodalDataset(Dataset):
 
     def _get_classes(self):
 
-        if self.args.dataset in ["cifar10", "imagenet100", "Pascal", "CUB_color", "cogcontrol2"]:
+        if self.args.dataset in ["cifar10", "imagenet100", "Pascal", "CUB_color", "metalearning"]:
             return self.data.classes
         elif self.args.dataset in ["cifar100"]:
             return [c.replace("_", " ") for c in self.data.classes]
@@ -268,7 +268,7 @@ class MultimodalDataset(Dataset):
         
         if self.args.dataset in ["cifar10", "imagenet100", "Pascal", "CUB_color"]:
             return {v:k for k, v in self.data.class_to_idx.items()}
-        elif self.args.dataset in ["cogcontrol2"]:
+        elif self.args.dataset in ["metalearning"]:
             return {v:k for k, v in self.data.concept_to_idx.items()}
         elif self.args.dataset in ["cifar100"]:
             return {v:k.replace("_", " ") for k, v in self.data.class_to_idx.items()}
@@ -304,10 +304,10 @@ class MultimodalDataset(Dataset):
                 root_dir=CUB_DIR,
                 split= "train" if self.split == "train" else "valid"
             )
-        elif self.args.dataset in ["cogcontrol2"]:
-            json_file = "/data/ztw/data/cogcontrol2/cogcontrol2_frame/p0/cogcontrol2_single_image_p0.json"
-            image_dir = "/data/ztw/data/cogcontrol2/cogcontrol2_media"
-            return CogControl2Dataset(
+        elif self.args.dataset in ["metalearning"]:
+            json_file = "./data/metalearning/metalearning_frame/p0/metalearning_single_image_p0.json"
+            image_dir = "./data/metalearning/metalearning_media"
+            return metalearningDataset(
                 root_dir=image_dir,
                 json_file=json_file,
                 split=self.split
@@ -325,8 +325,8 @@ class MultimodalDataset(Dataset):
         
         for ex_id, example in tqdm(enumerate(self.data), total=len(self), desc=f"{self.args.dataset} {self.split}: "):
 
-            # Handle cogcontrol2 dataset which returns 3 values
-            if self.args.dataset == "cogcontrol2":
+            # Handle metalearning dataset which returns 3 values
+            if self.args.dataset == "metalearning":
                 image, image_label, concept_type = example
                 all_concept_types.append(concept_type)
             else:
@@ -363,8 +363,8 @@ class MultimodalDataset(Dataset):
                 self.data.class_to_idx[c]
                 for c in choices
             ]
-        elif self.args.dataset in ["cogcontrol2"]:
-            # For cogcontrol2, choices are text options, map to indices
+        elif self.args.dataset in ["metalearning"]:
+            # For metalearning, choices are text options, map to indices
             return list(range(len(choices)))
         elif self.args.dataset in ["cifar100"]:
             return [
@@ -388,7 +388,7 @@ class MultimodalDataset(Dataset):
             "image": self.get_image(idx),
         }
         
-        # Add concept_type if available (for cogcontrol2)
+        # Add concept_type if available (for metalearning)
         if self.all_concept_types[idx] is not None:
             result["concept_type"] = self.all_concept_types[idx]
         
